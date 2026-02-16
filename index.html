@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
+  <title>BlockOps Arena</title>
+  <style>
+    html,body{margin:0;height:100%;overflow:hidden;background:#070A12;font-family:system-ui,-apple-system,Segoe UI,Roboto}
+    #ui{position:fixed;inset:0;pointer-events:none;color:#eaf0ff}
+    .topbar{position:absolute;left:12px;right:12px;top:12px;display:flex;gap:10px;justify-content:space-between;align-items:center}
+    .chip{pointer-events:none;background:rgba(15,18,30,.75);border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(10px);
+      padding:10px 12px;border-radius:999px;font-weight:800;box-shadow:0 18px 70px rgba(0,0,0,.55)}
+    .btn{pointer-events:auto;cursor:pointer}
+    .btn:active{transform:translateY(1px)}
+    #hint{position:absolute;left:50%;top:48%;transform:translate(-50%,-50%);
+      background:rgba(15,18,30,.75);border:1px solid rgba(255,255,255,.12);padding:12px 14px;border-radius:16px;
+      text-align:center;font-weight:800;box-shadow:0 18px 70px rgba(0,0,0,.55)}
+    #cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:22px;opacity:.85}
+    /* mobile controls */
+    #mobile{position:absolute;inset:0;display:none}
+    .stick{position:absolute;left:16px;bottom:16px;width:140px;height:140px;border-radius:24px;background:rgba(15,18,30,.50);
+      border:1px solid rgba(255,255,255,.12);pointer-events:auto;touch-action:none}
+    .nub{position:absolute;left:50%;top:50%;width:56px;height:56px;border-radius:18px;transform:translate(-50%,-50%);
+      background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.14)}
+    .shoot{position:absolute;right:16px;bottom:22px;width:120px;height:120px;border-radius:28px;
+      background:linear-gradient(180deg, rgba(98,208,255,.20), rgba(178,107,255,.12));
+      border:1px solid rgba(255,255,255,.16);pointer-events:auto;touch-action:none;
+      display:flex;align-items:center;justify-content:center;font-weight:900}
+    .shoot:active{transform:translateY(2px)}
+    .lookpad{position:absolute;right:16px;top:84px;left:180px;bottom:170px;border-radius:24px;
+      border:1px dashed rgba(255,255,255,.10);pointer-events:auto;touch-action:none;background:rgba(0,0,0,.0)}
+    @media (max-width: 980px){
+      #mobile{display:block}
+      #hint{top:40%}
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div id="ui">
+    <div class="topbar">
+      <div class="chip">🎯 Score: <span id="score">0</span> &nbsp; | &nbsp; 💥 Hits: <span id="hits">0</span></div>
+      <div style="display:flex;gap:10px">
+        <div class="chip btn" id="fsBtn">⛶ Fullscreen</div>
+        <div class="chip btn" id="startBtn">▶ Start</div>
+      </div>
+    </div>
+    <div id="cross">+</div>
+    <div id="hint">Click <b>Start</b> → then click the game to lock mouse.<br/>Mobile: use joystick + drag to look + Shoot.</div>
+
+    <div id="mobile">
+      <div class="stick" id="stick"><div class="nub" id="nub"></div></div>
+      <div class="lookpad" id="lookpad"></div>
+      <div class="shoot" id="shoot">SHOOT</div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+
+    // --- Canvas / renderer
+    const canvas = document.getElementById("c");
+    const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+
+    // --- Scene
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#070A12");
+
+    const camera = new THREE.PerspectiveCamera(75, 1, 0.1, 2000);
+    camera.position.set(0, 1.7, 5);
+
+    // lights (stylized)
+    const hemi = new THREE.HemisphereLight(0x9bdcff, 0x15192b, 1.1);
+    scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+    dir.position.set(6, 10, 4);
+    scene.add(dir);
+
+    // ground
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(400, 400, 1, 1),
+      new THREE.MeshStandardMaterial({color:0x0b1020, roughness:1, metalness:0})
+    );
+    ground.rotation.x = -Math.PI/2;
+    scene.add(ground);
+
+    // neon grid lines (simple)
+    const grid = new THREE.GridHelper(400, 80, 0x62d0ff, 0x2a335a);
+    grid.position.y = 0.01;
+    grid.material.opacity = 0.25;
+    grid.material.transparent = true;
+    scene.add(grid);
+
+    // low-poly rocks/trees
+    function addRock(x,z,s=1){
+      const m = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.8*s),
+        new THREE.MeshStandardMaterial({color:0x2a335a, roughness:1})
+      );
+      m.position.set(x, 0.8*s, z);
+      m.rotation.set(Math.random(), Math.random(), Math.random());
+      scene.add(m);
+    }
+    for(let i=0;i<40;i++){
+      addRock((Math.random()-0.5)*140, (Math.random()-0.5)*140, 0.6+Math.random()*1.8);
+    }
+
+    // targets (shoot these)
+    const targets = [];
+    const targetGeo = new THREE.BoxGeometry(1.2, 1.2, 1.2);
+    const targetMat = new THREE.MeshStandardMaterial({color:0xff5edb, roughness:0.6, metalness:0.1, emissive:0x330018});
+    function spawnTarget(){
+      const t = new THREE.Mesh(targetGeo, targetMat.clone());
+      const x = (Math.random()-0.5)*60;
+      const z = -10 - Math.random()*80;
+      t.position.set(x, 1.2, z);
+      t.userData.hp = 1;
+      scene.add(t);
+      targets.push(t);
+    }
+    for(let i=0;i<18;i++) spawnTarget();
+
+    // gun (simple blocky)
+    const gun = new THREE.Group();
+    const gBody = new THREE.Mesh(new THREE.BoxGeometry(1.2,0.35,0.35), new THREE.MeshStandardMaterial({color:0x111827, roughness:0.9}));
+    gBody.position.set(0.65,-0.55,-1.2);
+    const gGrip = new THREE.Mesh(new THREE.BoxGeometry(0.35,0.55,0.35), new THREE.MeshStandardMaterial({color:0x0b1020, roughness:1}));
+    gGrip.position.set(0.25,-0.85,-1.0);
+    gun.add(gBody, gGrip);
+    camera.add(gun);
+    scene.add(camera);
+
+    // UI
+    const scoreEl = document.getElementById("score");
+    const hitsEl = document.getElementById("hits");
+    const hint = document.getElementById("hint");
+    let score=0, hits=0;
+
+    // --- Controls
+    let started = false;
+    let yaw = 0, pitch = 0;
+    const keys = new Set();
+
+    function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+
+    // pointer lock (PC)
+    function tryLock(){
+      canvas.requestPointerLock?.();
+    }
+    document.addEventListener("pointerlockchange", ()=>{
+      // hide hint when locked
+      if(document.pointerLockElement === canvas) hint.style.display="none";
+    });
+
+    window.addEventListener("keydown", e=>keys.add(e.code));
+    window.addEventListener("keyup", e=>keys.delete(e.code));
+
+    window.addEventListener("mousemove", (e)=>{
+      if(!started) return;
+      if(document.pointerLockElement !== canvas) return;
+      const sens = 0.0022;
+      yaw   -= e.movementX * sens;
+      pitch -= e.movementY * sens;
+      pitch = clamp(pitch, -1.25, 1.25);
+    });
+
+    // Mobile joystick + look pad
+    const isTouch = matchMedia("(max-width: 980px)").matches;
+    const stick = document.getElementById("stick");
+    const nub = document.getElementById("nub");
+    const lookpad = document.getElementById("lookpad");
+    const shootBtn = document.getElementById("shoot");
+
+    let moveX=0, moveY=0;
+    let stickId=null, lookId=null;
+    let stickCenter=null, nubPos={x:0,y:0};
+
+    function setNub(dx,dy){
+      nubPos.x = dx; nubPos.y = dy;
+      nub.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+    }
+
+    stick?.addEventListener("pointerdown",(e)=>{
+      if(!started) return;
+      stickId = e.pointerId;
+      stick.setPointerCapture(stickId);
+      const r = stick.getBoundingClientRect();
+      stickCenter = {x:r.left+r.width/2, y:r.top+r.height/2};
+    });
+    stick?.addEventListener("pointermove",(e)=>{
+      if(e.pointerId!==stickId || !stickCenter) return;
+      const max = 42;
+      const dx = clamp(e.clientX - stickCenter.x, -max, max);
+      const dy = clamp(e.clientY - stickCenter.y, -max, max);
+      setNub(dx,dy);
+      moveX = dx/max;
+      moveY = dy/max;
+    });
+    function releaseStick(){
+      stickId=null; stickCenter=null;
+      moveX=0; moveY=0;
+      setNub(0,0);
+    }
+    stick?.addEventListener("pointerup", releaseStick);
+    stick?.addEventListener("pointercancel", releaseStick);
+
+    lookpad?.addEventListener("pointerdown",(e)=>{
+      if(!started) return;
+      lookId = e.pointerId;
+      lookpad.setPointerCapture(lookId);
+      lookpad._last = {x:e.clientX, y:e.clientY};
+      hint.style.display="none";
+    });
+    lookpad?.addEventListener("pointermove",(e)=>{
+      if(e.pointerId!==lookId || !lookpad._last) return;
+      const last = lookpad._last;
+      const dx = e.clientX-last.x, dy = e.clientY-last.y;
+      lookpad._last = {x:e.clientX,y:e.clientY};
+      const sens = 0.0042;
+      yaw   -= dx*sens;
+      pitch -= dy*sens;
+      pitch = clamp(pitch, -1.25, 1.25);
+    });
+    lookpad?.addEventListener("pointerup", ()=>{ lookId=null; lookpad._last=null; });
+    lookpad?.addEventListener("pointercancel", ()=>{ lookId=null; lookpad._last=null; });
+
+    // --- Shooting (raycast)
+    const raycaster = new THREE.Raycaster();
+    function shoot(){
+      if(!started) return;
+      // recoil
+      gun.position.z = 0.06;
+      setTimeout(()=> gun.position.z = 0, 50);
+
+      raycaster.setFromCamera({x:0,y:0}, camera);
+      const hitsArr = raycaster.intersectObjects(targets, false);
+      if(hitsArr.length){
+        const obj = hitsArr[0].object;
+        hits++;
+        hitsEl.textContent = hits;
+
+        // pop effect
+        obj.scale.set(1.35,1.35,1.35);
+        obj.material.emissive.setHex(0x220033);
+        setTimeout(()=>{ obj.scale.set(1,1,1); obj.material.emissive.setHex(0x330018); }, 90);
+
+        // remove + respawn
+        score += 10;
+        scoreEl.textContent = score;
+        const idx = targets.indexOf(obj);
+        if(idx>=0) targets.splice(idx,1);
+        scene.remove(obj);
+        spawnTarget();
+      }
+    }
+
+    window.addEventListener("mousedown", ()=> {
+      if(!started) return;
+      if(document.pointerLockElement !== canvas) tryLock();
+      shoot();
+    });
+    shootBtn?.addEventListener("pointerdown",(e)=>{ e.preventDefault(); shoot(); });
+
+    // --- Fullscreen
+    async function toggleFullscreen(){
+      try{
+        if(!document.fullscreenElement){
+          await document.documentElement.requestFullscreen();
+        } else {
+          await document.exitFullscreen();
+        }
+      }catch{}
+    }
+    document.getElementById("fsBtn").addEventListener("click", toggleFullscreen);
+
+    // Start button
+    document.getElementById("startBtn").addEventListener("click", ()=>{
+      started = true;
+      hint.innerHTML = isTouch
+        ? "Drag right side to look • Joystick to move • Shoot button"
+        : "Click the game to lock mouse • WASD move • Click to shoot";
+      setTimeout(()=>hint.style.display="none", 1800);
+      if(!isTouch) setTimeout(tryLock, 150);
+    });
+
+    // resize
+    function resize(){
+      const w = innerWidth, h = innerHeight;
+      renderer.setSize(w,h,false);
+      camera.aspect = w/h;
+      camera.updateProjectionMatrix();
+    }
+    addEventListener("resize", resize);
+    resize();
+
+    // movement + render
+    const clock = new THREE.Clock();
+    function step(){
+      const dt = Math.min(0.033, clock.getDelta());
+
+      // apply camera rotation
+      camera.rotation.order = "YXZ";
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+
+      // move
+      const speed = 9.5;
+      let forward=0, strafe=0;
+
+      if(isTouch){
+        forward = -moveY;
+        strafe  = moveX;
+      } else {
+        forward = (keys.has("KeyW")?1:0) - (keys.has("KeyS")?1:0);
+        strafe  = (keys.has("KeyD")?1:0) - (keys.has("KeyA")?1:0);
+      }
+
+      // direction vectors
+      const dirF = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); dirF.y=0; dirF.normalize();
+      const dirR = new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion);  dirR.y=0; dirR.normalize();
+
+      camera.position.addScaledVector(dirF, forward*speed*dt);
+      camera.position.addScaledVector(dirR, strafe*speed*dt);
+
+      // keep player in arena
+      camera.position.x = clamp(camera.position.x, -90, 90);
+      camera.position.z = clamp(camera.position.z, -140, 90);
+
+      renderer.render(scene, camera);
+      requestAnimationFrame(step);
+    }
+    step();
+  </script>
+</body>
+</html>
